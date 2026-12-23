@@ -178,7 +178,7 @@
                     if (this.#hex.length > 5)
                         regex = (this.#hex.length > 7) ? this.regex8 : this.regex6;
                     else if (this.#hex.length > 3)
-                        regex = (this.#hex.length > 3) ? this.regex4 : this.regex3;
+                        regex = (this.#hex.length > 4) ? this.regex4 : this.regex3;
                     //If we aren't valid, return black
                     else break;
 

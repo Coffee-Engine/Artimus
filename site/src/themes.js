@@ -142,15 +142,27 @@ editor.useCustomTheme = () => {
 
     if (editor.settings.theme != "custom") return;
 
+    //Convert modifiable colours to Heuphoria Colors
+    const backgroundColor = Color.hex(editor.settings.customBackground)
+    const buttonColor = Color.hex((editor.settings.buttonsUseBackground) ? editor.settings.customBackground : backgroundColor.hex);
+    const accentColor = Color.hex(editor.settings.customAccent);
+
     //Background
     const bgHSV = artimus.HexToHSV(editor.settings.customBackground);
     let sMove = (bgHSV.s < 0.5) ? 0.05 : -0.05; 
     let vMove = (bgHSV.v < 0.5) ? 0.05 : -0.05;
 
-    document.body.style.setProperty("--artimus-background-1", editor.settings.customBackground);
-    document.body.style.setProperty("--artimus-background-2", artimus.HSVToHex({h: bgHSV.h, s: bgHSV.s + sMove, v: bgHSV.v + vMove}));
-    document.body.style.setProperty("--artimus-background-3", artimus.HSVToHex({h: bgHSV.h, s: bgHSV.s + (sMove * 2), v: bgHSV.v + (vMove * 2)}));
+    //Set background colours, and calculate colour
+    document.body.style.setProperty("--artimus-background-1", backgroundColor.hex);
 
+    //Increment by V and S moves to create BG 2 and 3
+    backgroundColor.s += sMove; backgroundColor.v += vMove;
+    document.body.style.setProperty("--artimus-background-2", backgroundColor.hex);
+
+    backgroundColor.s += sMove; backgroundColor.v += vMove;
+    document.body.style.setProperty("--artimus-background-3", backgroundColor.hex);
+
+    //Set the grid colours and refresh pattern
     document.body.style.setProperty("--artimus-grid-1", editor.settings.customGrid1);
     document.body.style.setProperty("--artimus-grid-2", editor.settings.customGrid2);
     if (editor.workspace) editor.workspace.refreshGridPattern();
@@ -171,39 +183,22 @@ editor.useCustomTheme = () => {
         document.body.style.setProperty("--artimus-eraser-outline", editor.settings.customEraserOutline);
     }
 
-    //Buttons
-    const accentHSV = artimus.HexToHSV(editor.settings.customAccent);
-    //The click is fairly universal being the accent
+    //Button Colors
     document.body.style.setProperty("--artimus-button-click", editor.settings.customAccent);
-    if (editor.settings.buttonsUseBackground) {
-        document.body.style.setProperty("--artimus-button-normal", editor.settings.customBackground);
+    
+    //Buttons need a similar system to the HSV system
+    document.body.style.setProperty("--artimus-button-normal", buttonColor.hex);
 
-        //The hover and selection are interpolated between the background and accent;
-        document.body.style.setProperty("--artimus-button-hover", artimus.HSVToHex({
-            h: bgHSV.h + (accentHSV.h - bgHSV.h) * 0.25,
-            s: bgHSV.s + (accentHSV.s - bgHSV.s) * 0.5,
-            v: bgHSV.v + (accentHSV.v - bgHSV.v) * 0.2,
-        }));
-        document.body.style.setProperty("--artimus-button-selected", artimus.HSVToHex({
-            h: bgHSV.h + (accentHSV.h - bgHSV.h) * 0.45,
-            s: bgHSV.s + (accentHSV.s - bgHSV.s) * 0.65,
-            v: bgHSV.v + (accentHSV.v - bgHSV.v) * 0.50,
-        }));
-    }
-    else {
-        const buttonHSV = artimus.HexToHSV(editor.settings.customButton);
-        document.body.style.setProperty("--artimus-button-normal", editor.settings.customButton);
+    //The hover and selection are interpolated between the background and accent;
+    document.body.style.setProperty("--artimus-button-hover", artimus.HSVToHex({
+        h: buttonColor.h + (accentColor.h - buttonColor.h) * 0.25,
+        s: buttonColor.s + (accentColor.s - buttonColor.s) * 0.5,
+        v: buttonColor.v + (accentColor.v - buttonColor.v) * 0.2,
+    }));
 
-        //The hover and selection are interpolated between the button and accent;
-        document.body.style.setProperty("--artimus-button-hover", artimus.HSVToHex({
-            h: buttonHSV.h + (accentHSV.h - buttonHSV.h) * 0.25,
-            s: buttonHSV.s + (accentHSV.s - buttonHSV.s) * 0.5,
-            v: buttonHSV.v + (accentHSV.v - buttonHSV.v) * 0.2,
-        }));
-        document.body.style.setProperty("--artimus-button-selected", artimus.HSVToHex({
-            h: buttonHSV.h + (accentHSV.h - buttonHSV.h) * 0.45,
-            s: buttonHSV.s + (accentHSV.s - buttonHSV.s) * 0.65,
-            v: buttonHSV.v + (accentHSV.v - buttonHSV.v) * 0.50,
-        }));
-    }
+    document.body.style.setProperty("--artimus-button-selected", artimus.HSVToHex({
+        h: buttonColor.h + (accentColor.h - buttonColor.h) * 0.45,
+        s: buttonColor.s + (accentColor.s - buttonColor.s) * 0.65,
+        v: buttonColor.v + (accentColor.v - buttonColor.v) * 0.50,
+    }));
 }
