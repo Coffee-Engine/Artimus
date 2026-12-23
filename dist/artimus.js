@@ -1167,7 +1167,10 @@ window.artimus = {
         tEncoder = new TextEncoder();
         tDecoder = new TextDecoder();
 
-        webgl = { shaders: {}, positionBuffer: null, selectionBuffer: null, compositeTexture: null, previewTexture: null, hiddenTexture: null };
+        rendering = {
+            shaders: {},
+            quad: null,
+        };
 
         //Finally just a small profiler thing.
         performance = {
@@ -1336,7 +1339,7 @@ window.artimus = {
 
             //We will use DaveShade for the rest since we have more freedom.
             this.DS = DaveShade.createInstance(this.canvas, {
-                alpha: false,
+                alpha: true,
                 premultipliedAlpha: false,
                 depth: false,
                 stencil: false,
@@ -1345,7 +1348,7 @@ window.artimus = {
 
             this.compositeBuffer = this.DS.createFramebuffer(1, 1, [ this.DS.RENDERBUFFER_TYPE.TEXTURE_RGBA ]);
 
-            this.renderQuad = this.DS.buffersFromJSON({
+            this.rendering.quad = this.DS.buffersFromJSON({
                 a_position: [
                     -1, -1,
                      1, -1,
@@ -1366,11 +1369,48 @@ window.artimus = {
                 ]
             });
 
-            this.mainShader = this.DS.createShader(`
+            this.createShader("grid", `
+                uniform mediump vec3 u_color1;
+                uniform mediump vec3 u_color2;
+                uniform mediump int u_gridSize;
+                uniform mediump vec2 u_canvasSize;
+
+                uniform mediump mat3 u_transform;
+
+                attribute mediump vec2 a_position;
+                varying mediump vec2 v_gridCoord;
+                varying mediump float v_2gridSize;
+
+                int iMod(mediump float a, mediump float b) {
+                    return int(a - (floor(a/b) * b));
+                }
+
+                //Calculate vertex sided things for some small optimizations.
+                void vertex() {
+                    gl_Position = vec4(a_position, 1, 1);
+                    gl_Position.xyz *= u_transform;
+                    gl_Position.z = 0.0;
+
+                    v_gridCoord = ((a_position + vec2(1)) / 2.0) * u_canvasSize;
+                    v_2gridSize = float(u_gridSize * 2);
+                }
+
+                //Then do grid rendering per pixel
+                void fragment() {
+                    mediump int offset = int(v_gridCoord.x);
+
+                    //If we are on an offset square vertically do and offset
+                    if (iMod(v_gridCoord.y, v_2gridSize) >= u_gridSize) { offset += u_gridSize; }
+
+                    gl_FragColor = vec4(
+                        (iMod(float(offset), v_2gridSize) >= u_gridSize) ? u_color1 : u_color2,
+                        1
+                    );
+                }
+            `);
+
+            this.createShader("main", `
                 uniform sampler2D u_main_tex;
-                uniform mediump vec3 u_background_1;
-                uniform mediump vec3 u_background_2;
-                uniform mediump int u_grid_size;
 
                 uniform lowp int u_render_mode;
                 uniform mediump float u_time;
@@ -1413,7 +1453,7 @@ window.artimus = {
                 }
             `);
 
-            this.selectionShader = this.DS.createShader(`
+            this.createShader("selection", `
                 uniform mediump float u_selection_animation;
                 uniform mediump vec3 u_selection_color;
                 
@@ -1425,7 +1465,7 @@ window.artimus = {
                     v_distance = a_position.z;
                 }
 
-                void main() {
+                void fragment() {
                     gl_FragColor = vec4(u_selection_color, 1);
                     mediump float animationPoint = mod(v_distance + u_selection_animation, 7.0);
 
@@ -1435,34 +1475,18 @@ window.artimus = {
                     }
                 }
             `);
-            
-            //For the selection line
-            this.addWebGLShader("selection", `
-            attribute mediump vec3 a_position;
+        }
 
-            varying mediump float v_distance;
-            uniform mediump float u_selection_animation;
+        //Shader creation and registration
+        createShader(id, code) {
+            if (this.rendering.shaders[id] instanceof DaveShade.Shader) this.rendering.shaders[id].dispose();
+            this.rendering.shaders[id] = this.DS.createShader(code);
+            return this.rendering.shaders[id];
+        }
 
-            void main() {
-                gl_Position = vec4((a_position.xy - 0.5) * vec2(2.0, -2.0), 0, 1);
-                v_distance = a_position.z;
-            }
-            `,`
-            uniform mediump float u_selection_animation;
-            uniform mediump vec3 u_selection_color;
-
-            varying mediump float v_distance;
-
-            void main() {
-                gl_FragColor = vec4(u_selection_color, 1);
-                mediump float animationPoint = mod(v_distance + u_selection_animation, 7.0);
-
-                if (animationPoint > 3.0) {
-                    if (animationPoint < 5.0) { gl_FragColor.w = max(0.0, (5.0 - animationPoint) / 2.0); }
-                    else { gl_FragColor.w = max(0.0, (animationPoint - 5.0) / 2.0); }
-                }
-            }
-            `).use();
+        getShader(id, code) {
+            if (!this.rendering.shaders[id]) return null;
+            return this.rendering.shaders[id];
         }
 
         refreshGridPattern() {
@@ -1478,7 +1502,7 @@ window.artimus = {
         }
 
         renderLoop(delta) {
-            this.GL.viewport(0, 0, this.width, this.height);
+            //this.GL.viewport(0, 0, this.width, this.height);
 
             //Set performance and time data.
             this.performance.fps = 1 / delta;
@@ -1486,8 +1510,6 @@ window.artimus = {
 
             //Get view bounds
             let { width, height } = this.canvasArea.getBoundingClientRect();
-            width /= 2;
-            height /= 2;
 
             //Calculate render bounds based upon the view area.
             const halfCanvWidth = this.width / 2;
@@ -1510,77 +1532,97 @@ window.artimus = {
             //If we are dirty update our canvas as needed.
             if (this.dirty) {
                 this.renderComposite(this.viewBounds);
-
-                //Bind and edit the composite texture
-                this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.compositeTexture);
-                this.GL.texSubImage2D(this.GL.TEXTURE_2D, 0, ...this.viewBounds, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.compositeGL.getImageData(...this.viewBounds).data);
                 
                 this.sendEvent("redraw", { delta: delta, time: this.time, bounds: this.viewBounds });
                 this.dirty = false;
             }
 
             //Set buffers to the position buffer/quad buffer.
-            this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.positionBuffer);
-            this.GL.vertexAttribPointer(0, 2, this.GL.FLOAT, false, 0, 0);
-                
-            const main = this.webgl.shaders.main;
+            //this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.positionBuffer);
+            //this.GL.vertexAttribPointer(0, 2, this.GL.FLOAT, false, 0, 0);
 
-            main.use();
+            this.canvas.width = width;
+            this.canvas.height = height;
 
-            main.setUniforms({
-                u_main_tex: this.webgl.compositeTexture,
-                u_background_1: this.gridData.color1,
-                u_background_2: this.gridData.color2,
-                u_render_mode: 1,
-                u_grid_size: this.gridData.size,
-                u_time: this.time
+            const transformMatrix = DaveShade.Matrix3.identity()
+                .scale(this.width * this.zoom / width, -this.height * this.zoom / height)
+                .translate(this.scrollX / this.width * 2, this.scrollY / this.height * 2);
+
+            //Draw our grid first
+            this.DS.renderToCanvas();
+
+            let currentShader = this.getShader("grid");
+
+            currentShader.setBuffers(this.rendering.quad);
+            currentShader.setUniforms({
+                u_color1: this.gridData.color1,
+                u_color2: this.gridData.color2,
+                u_gridSize: this.gridData.size,
+                u_canvasSize: [this.width, this.height],
+
+                u_transform: transformMatrix
             });
+
+            currentShader.drawFromBuffers(6);
+                
+            //const main = this.webgl.shaders.main;
+
+            //main.use();
+
+            //main.setUniforms({
+            //    u_main_tex: this.webgl.compositeTexture,
+            //    u_background_1: this.gridData.color1,
+            //    u_background_2: this.gridData.color2,
+            //    u_render_mode: 1,
+            //    u_grid_size: this.gridData.size,
+            //    u_time: this.time
+            //});
             
-            this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
+            //this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
 
             //Render hidden layers
             if (!this.getLayerVisibility(this.currentLayer)) {
                 //Do preview stuff
-                this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.hiddenTexture);
-                this.GL.texSubImage2D(this.GL.TEXTURE_2D, 0, ...this.viewBounds, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.editGL.getImageData(...this.viewBounds).data);
+                //this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.hiddenTexture);
+                //this.GL.texSubImage2D(this.GL.TEXTURE_2D, 0, ...this.viewBounds, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.editGL.getImageData(...this.viewBounds).data);
 
-                main.setUniforms({
-                    u_main_tex: this.webgl.hiddenTexture,
-                    u_render_mode: 2
-                });
-                this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
+                //main.setUniforms({
+                //    u_main_tex: this.webgl.hiddenTexture,
+                //    u_render_mode: 2
+                //});
+                //this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
             }
 
             //Do preview stuff
-            this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.previewTexture);
-            this.GL.texSubImage2D(this.GL.TEXTURE_2D, 0, ...this.viewBounds, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.previewGL.getImageData(...this.viewBounds).data);
+            //this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.previewTexture);
+            //this.GL.texSubImage2D(this.GL.TEXTURE_2D, 0, ...this.viewBounds, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.previewGL.getImageData(...this.viewBounds).data);
 
-            main.setUniforms({
-                u_main_tex: this.webgl.previewTexture,
-                u_render_mode: 0
-            });
-            this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
+            //main.setUniforms({
+            //    u_main_tex: this.webgl.previewTexture,
+            //    u_render_mode: 0
+            //});
+            //this.GL.drawArrays(this.GL.TRIANGLES, 0, 6);
 
             if (this.hasSelection) {
                 //Set buffers to the selection outline buffer thingy.
-                this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.selectionBuffer);
-                this.GL.vertexAttribPointer(0, 3, this.GL.FLOAT, false, 0, 0);
+                //this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.selectionBuffer);
+                //this.GL.vertexAttribPointer(0, 3, this.GL.FLOAT, false, 0, 0);
 
                 this.selectionAnimation = (this.selectionAnimation + (delta * 7.5));
                 const { r, g, b } = artimus.HexToRGB(getComputedStyle(document.body).getPropertyValue("--artimus-selection-outline"));
 
                 //Get our shader set needed info, and use it.
-                const selection = this.webgl.shaders.selection;
+                //const selection = this.webgl.shaders.selection;
 
-                selection.use();
-                selection.setUniforms({
-                    u_selection_animation: this.selectionAnimation,
-                    u_selection_color: [ r / 255, g / 255, b / 255 ],
-                    u_time: this.time
-                })
+                //selection.use();
+                //selection.setUniforms({
+                //    u_selection_animation: this.selectionAnimation,
+                //    u_selection_color: [ r / 255, g / 255, b / 255 ],
+                //    u_time: this.time
+                //})
 
                 
-                this.GL.drawArrays(this.GL.LINE_STRIP, 0, (this.selection.length / 2) + 1);
+                //this.GL.drawArrays(this.GL.LINE_STRIP, 0, (this.selection.length / 2) + 1);
             }
 
             //Send the tick event
@@ -1591,23 +1633,23 @@ window.artimus = {
             if (bounds == true) bounds = [0, 0, this.width, this.height];
             
             //Clear and get ready for compositing.
-            this.compositeGL.clearRect(...bounds);
+            //this.compositeGL.clearRect(...bounds);
 
             //Draw the layers
             for (let layerID in this.layers) {
                 const layer = this.layers[layerID];
-                this.compositeGL.globalCompositeOperation = layer.blendMode || "source-over";
+                //this.compositeGL.globalCompositeOperation = layer.blendMode || "source-over";
 
                 if (layer.visibility) {
-                    this.compositeGL.globalAlpha = layer.alpha;
-                    if (layerID == this.currentLayer) this.compositeGL.drawImage(this.editingCanvas, ...bounds, ...bounds);
-                    else {
-                        const bitmap = layer.bitmap;
-                        if (bitmap instanceof ImageBitmap) this.compositeGL.drawImage(bitmap, ...bounds, ...bounds);
-                    }
+                    //this.compositeGL.globalAlpha = layer.alpha;
+                    //if (layerID == this.currentLayer) this.compositeGL.drawImage(this.editingCanvas, ...bounds, ...bounds);
+                    //else {
+                    //    const bitmap = layer.bitmap;
+                    //    if (bitmap instanceof ImageBitmap) this.compositeGL.drawImage(bitmap, ...bounds, ...bounds);
+                    //}
                 }
             }
-            this.compositeGL.globalAlpha = 1;
+            //this.compositeGL.globalAlpha = 1;
         }
 
         createLayout() {
@@ -1711,8 +1753,8 @@ window.artimus = {
         pickColorAt(x, y) {
             let red = 255; let green = 255; let blue = 255; let alpha = 255;
 
-            if (artimus.pickType == "composite") [red, green, blue, alpha] = this.compositeGL.getImageData(x, y, 1, 1).data;
-            else [red, green, blue, alpha] = this.editGL.getImageData(x, y, 1, 1).data;
+            //if (artimus.pickType == "composite") [red, green, blue, alpha] = this.compositeGL.getImageData(x, y, 1, 1).data;
+            //else [red, green, blue, alpha] = this.editGL.getImageData(x, y, 1, 1).data;
             const converted = artimus.RGBToHex({ r:red, g:green, b:blue, a:alpha });
             return converted;
         }
@@ -2313,8 +2355,8 @@ window.artimus = {
                 this.editGL.clip(this.selectionPath, artimus.windRule);
 
                 //update the buffer
-                this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.selectionBuffer);
-                this.GL.bufferData(this.GL.ARRAY_BUFFER, new Float32Array(toGL), this.GL.STATIC_DRAW);
+                //this.GL.bindBuffer(this.GL.ARRAY_BUFFER, this.webgl.selectionBuffer);
+                //this.GL.bufferData(this.GL.ARRAY_BUFFER, new Float32Array(toGL), this.GL.STATIC_DRAW);
 
                 this.sendEvent("selected", { selection: this.selection });
             }
@@ -2721,27 +2763,20 @@ window.artimus = {
             
             this.editingCanvas.width = width;
             this.editingCanvas.height = height;
-            
-            this.compositeCanvas.width = width;
-            this.compositeCanvas.height = height;
 
             //Finally set smoothing
             this.previewGL.imageSmoothingEnabled = false;
-            this.compositeGL.imageSmoothingEnabled = false;
             this.editGL.imageSmoothingEnabled = false;
 
             return editingData;
         }
 
         _updateTextures() {
-            this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.compositeTexture);
-            this.GL.texImage2D(this.GL.TEXTURE_2D, 0, this.GL.RGBA, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.compositeCanvas);
+            //this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.previewTexture);
+            //this.GL.texImage2D(this.GL.TEXTURE_2D, 0, this.GL.RGBA, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.previewCanvas);
 
-            this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.previewTexture);
-            this.GL.texImage2D(this.GL.TEXTURE_2D, 0, this.GL.RGBA, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.previewCanvas);
-
-            this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.hiddenTexture);
-            this.GL.texImage2D(this.GL.TEXTURE_2D, 0, this.GL.RGBA, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.editingCanvas);
+            //this.GL.bindTexture(this.GL.TEXTURE_2D, this.webgl.hiddenTexture);
+            //this.GL.texImage2D(this.GL.TEXTURE_2D, 0, this.GL.RGBA, this.GL.RGBA, this.GL.UNSIGNED_BYTE, this.editingCanvas);
         }
 
         resizeByRect(x, y, width, height) {
@@ -2936,7 +2971,7 @@ window.artimus = {
                             this.selection = selectionPath;
 
                             //Then run onPaste if available.
-                            if (this.toolFunction && this.toolFunction.paste) this.toolFunction.paste(this.GL, this.previewGL, bitmap, sizeMultiplier, this.toolProperties);
+                            //if (this.toolFunction && this.toolFunction.paste) this.toolFunction.paste(this.GL, this.previewGL, bitmap, sizeMultiplier, this.toolProperties);
 
                             this.suppressSelectionFunction = false;
 
@@ -2989,7 +3024,7 @@ window.artimus = {
                                     ]);
 
                                     //Then run onPaste if available.
-                                    if (this.toolFunction && this.toolFunction.paste) this.toolFunction.paste(this.GL, this.previewGL, bitmap, sizeMultiplier, this.toolProperties);
+                                    //if (this.toolFunction && this.toolFunction.paste) this.toolFunction.paste(this.GL, this.previewGL, bitmap, sizeMultiplier, this.toolProperties);
 
                                     this.suppressSelectionFunction = false;
                                 })
@@ -3751,9 +3786,6 @@ window.artimus = {
                             artimus.exportGL.fillStyle = options.backgroundColor || "#000000";
                             if (options.background) artimus.exportGL.fillRect(0, 0, artimus.exportCanvas.width, artimus.exportCanvas.height);
                             else artimus.exportGL.clearRect(0, 0, artimus.exportCanvas.width, artimus.exportCanvas.height);
-
-                            //Draw the final composite
-                            artimus.exportGL.drawImage(this.compositeCanvas, 0, 0, artimus.exportCanvas.width, artimus.exportCanvas.height);
 
                             const dataURI = artimus.exportCanvas.toDataURL(artimus.extensionToMIME[format] || artimus.extensionToMIME.png, options.quality);
                             resolve(dataURI);
